@@ -94,7 +94,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(8), 0, 0)
         }
         input = EditText(this).apply {
-            hint = "Message Lucky AI…"; textSize = 15f; singleLine = true
+            hint = "Message Lucky AI…"; textSize = 15f; setSingleLine(true)
             setTextColor(Color.WHITE); setHintTextColor(muted)
             setPadding(dp(14), dp(10), dp(10), dp(10))
             setBackgroundColor(card)
@@ -161,9 +161,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun showSettings() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        val endpoint = EditText(this).apply { hint = "OpenAI-compatible API endpoint"; singleLine = true; setText(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions")) }
-        val model = EditText(this).apply { hint = "Model ID"; singleLine = true; setText(prefs.getString("model", "gpt-4o-mini")) }
-        val key = EditText(this).apply { hint = "Provider API key"; singleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(readApiKey()) }
+        val endpoint = EditText(this).apply { hint = "OpenAI-compatible API endpoint"; setSingleLine(true); setText(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions")) }
+        val model = EditText(this).apply { hint = "Model ID"; setSingleLine(true); setText(prefs.getString("model", "gpt-4o-mini")) }
+        val key = EditText(this).apply { hint = "Provider API key"; setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(readApiKey()) }
         box.addView(TextView(this).apply { text = "ONLINE AI"; setTextColor(accent); textSize = 12f })
         box.addView(endpoint); box.addView(model); box.addView(key)
         box.addView(TextView(this).apply {
