@@ -2,6 +2,9 @@ package com.luckyai.assistant
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.ActivityManager
+import android.os.StatFs
+import android.os.Environment
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -51,6 +54,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(status, match())
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         actions.addView(Button(this).apply { text = "Settings"; setOnClickListener { showSettings() } })
+        actions.addView(Button(this).apply { text = "Device info"; setOnClickListener { showDeviceInfo() } })
         actions.addView(Button(this).apply { text = "Clear chat"; setOnClickListener { clearMemory() } })
         root.addView(actions, match())
         scroll = ScrollView(this)
@@ -69,6 +73,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         bar.addView(Button(this).apply { text = "Send"; setOnClickListener { sendMessage() } })
         root.addView(bar, match())
         setContentView(root)
+    }
+
+    private fun showDeviceInfo() {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val memory = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(memory)
+        val totalRamGb = memory.totalMem / (1024.0 * 1024.0 * 1024.0)
+        val freeRamGb = memory.availMem / (1024.0 * 1024.0 * 1024.0)
+        val storage = StatFs(Environment.getDataDirectory().path)
+        val freeStorageGb = storage.availableBytes / (1024.0 * 1024.0 * 1024.0)
+        val totalStorageGb = storage.totalBytes / (1024.0 * 1024.0 * 1024.0)
+        val details = "RAM: %.1f GB total\\nRAM available now: %.1f GB\\nInternal storage: %.1f GB total\\nFree internal storage: %.1f GB".format(
+            totalRamGb, freeRamGb, totalStorageGb, freeStorageGb
+        )
+        AlertDialog.Builder(this).setTitle("Phone capability check")
+            .setMessage(details + "\\n\\nSend me these values so I can choose a compatible offline AI model.")
+            .setPositiveButton("OK", null).show()
     }
 
     private fun showSettings() {
