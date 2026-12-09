@@ -1,170 +1,239 @@
 package com.luckyai.assistant
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.ActivityManager
-import android.os.StatFs
-import android.os.Environment
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.speech.RecognizerIntent
-import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.content.Context
 import android.widget.*
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
+    private lateinit var root: LinearLayout
     private lateinit var messages: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var status: TextView
+    private lateinit var sendButton: Button
     private lateinit var tts: TextToSpeech
     private val prefs by lazy { getSharedPreferences("lucky_ai_private", MODE_PRIVATE) }
     private val history = JSONArray()
-    private val navy = Color.rgb(8,16,34)
-    private val panel = Color.rgb(19,36,62)
-    private val blue = Color.rgb(73,205,255)
+    private val worker = Executors.newSingleThreadExecutor()
+    private val navy = Color.rgb(7, 13, 27)
+    private val card = Color.rgb(17, 29, 50)
+    private val accent = Color.rgb(65, 211, 245)
+    private val muted = Color.rgb(160, 178, 201)
     private val voiceRequest = 701
+    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
+        migrateApiKey()
         restoreHistory()
         window.statusBarColor = navy
         window.navigationBarColor = navy
-        val root = LinearLayout(this).apply {
+        buildUi()
+        renderHistory()
+        updateStatus()
+    }
+
+    private fun buildUi() {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16,18,16,12)
+            setPadding(dp(16), dp(14), dp(16), dp(10))
             setBackgroundColor(navy)
         }
-        root.addView(TextView(this).apply {
-            text = "LUCKY AI"; textSize = 27f; gravity = Gravity.CENTER; setTextColor(blue)
-        }, match())
+        val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        header.addView(TextView(this).apply {
+            text = "LUCKY AI"; textSize = 29f; letterSpacing = .12f; gravity = Gravity.CENTER
+            setTextColor(accent); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
         status = TextView(this).apply {
-            text = "ONLINE ENGINE: " + (if (prefs.getString("api_key", "").isNullOrBlank()) "API KEY REQUIRED" else "CONFIGURED") + "  •  OFFLINE MODEL: NOT INSTALLED"
-            textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.LTGRAY); setPadding(0,8,0,12)
+            textSize = 11f; gravity = Gravity.CENTER; setTextColor(muted); setPadding(0, dp(5), 0, dp(12))
         }
-        root.addView(status, match())
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        actions.addView(Button(this).apply { text = "Settings"; setOnClickListener { showSettings() } })
-        actions.addView(Button(this).apply { text = "Device info"; setOnClickListener { showDeviceInfo() } })
-        actions.addView(Button(this).apply { text = "Clear chat"; setOnClickListener { clearMemory() } })
-        root.addView(actions, match())
-        scroll = ScrollView(this)
-        messages = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0,12,0,12) }
+        header.addView(status)
+        root.addView(header, match())
+        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
+        tools.addView(actionButton("SETTINGS") { showSettings() }, weight())
+        tools.addView(actionButton("DEVICE") { showDeviceInfo() }, weight())
+        tools.addView(actionButton("CLEAR") { clearMemory() }, weight())
+        root.addView(tools, match())
+
+        scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
+        messages = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, dp(14)) }
         scroll.addView(messages)
-        root.addView(scroll, LinearLayout.LayoutParams(-1,0,1f))
-        if (history.length() == 0) addMessage("Lucky AI", "Welcome! Set your AI API key in Settings to enable real online answers. Voice input and on-device chat memory are available. An offline AI model is not installed yet.")
-        else for (i in 0 until history.length()) {
-            val item = history.optJSONObject(i) ?: continue
-            addMessage(if (item.optString("role") == "user") "You" else "Lucky AI", item.optString("content"))
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
         }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        input = EditText(this).apply { hint = "Ask Lucky AI..."; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); setSingleLine(true) }
-        bar.addView(input, LinearLayout.LayoutParams(0,-2,1f))
-        bar.addView(Button(this).apply { text = "Mic"; setOnClickListener { startVoiceInput() } })
-        bar.addView(Button(this).apply { text = "Send"; setOnClickListener { sendMessage() } })
-        root.addView(bar, match())
+        input = EditText(this).apply {
+            hint = "Message Lucky AI…"; textSize = 15f; singleLine = true
+            setTextColor(Color.WHITE); setHintTextColor(muted)
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            setBackgroundColor(card)
+        }
+        composer.addView(input, LinearLayout.LayoutParams(0, dp(52), 1f))
+        composer.addView(actionButton("MIC") { startVoiceInput() }, LinearLayout.LayoutParams(dp(66), dp(52)))
+        sendButton = actionButton("SEND") { sendMessage() }
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(76), dp(52)))
+        root.addView(composer, match())
         setContentView(root)
+    }
+
+    private fun actionButton(label: String, action: () -> Unit) = Button(this).apply {
+        text = label; textSize = 10f; isAllCaps = false
+        setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(34, 57, 83))
+        setPadding(dp(4), 0, dp(4), 0); setOnClickListener { action() }
+    }
+    private fun weight() = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+    private fun match() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun renderHistory() {
+        messages.removeAllViews()
+        if (history.length() == 0) {
+            addMessage("LUCKY AI", "Welcome. Connect an AI provider in Settings to start online conversations. Offline model is not installed in this build.", false)
+        } else for (i in 0 until history.length()) {
+            val item = history.optJSONObject(i) ?: continue
+            addMessage(if (item.optString("role") == "user") "YOU" else "LUCKY AI", item.optString("content"), item.optString("role") == "user")
+        }
+    }
+
+    private fun addMessage(who: String, body: String, fromUser: Boolean) {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = if (fromUser) Gravity.END else Gravity.START
+            setPadding(0, 0, 0, dp(10))
+        }
+        val bubble = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(11), dp(14), dp(11))
+            setBackgroundColor(if (fromUser) Color.rgb(24, 65, 92) else card)
+        }
+        bubble.addView(TextView(this).apply {
+            text = who; textSize = 10f; letterSpacing = .08f
+            setTextColor(if (fromUser) accent else muted); typeface = Typeface.DEFAULT_BOLD
+        })
+        bubble.addView(TextView(this).apply {
+            text = body; textSize = 15f; setTextColor(Color.WHITE); setPadding(0, dp(5), 0, 0)
+        })
+        val max = (resources.displayMetrics.widthPixels * .84f).toInt()
+        wrap.addView(bubble, LinearLayout.LayoutParams(max, -2))
+        messages.addView(wrap, match())
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun showDeviceInfo() {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
-        val memory = ActivityManager.MemoryInfo()
-        manager.getMemoryInfo(memory)
-        val totalRamGb = memory.totalMem / (1024.0 * 1024.0 * 1024.0)
-        val freeRamGb = memory.availMem / (1024.0 * 1024.0 * 1024.0)
-        val storage = StatFs(Environment.getDataDirectory().path)
-        val freeStorageGb = storage.availableBytes / (1024.0 * 1024.0 * 1024.0)
-        val totalStorageGb = storage.totalBytes / (1024.0 * 1024.0 * 1024.0)
-        val details = "RAM: %.1f GB total\\nRAM available now: %.1f GB\\nInternal storage: %.1f GB total\\nFree internal storage: %.1f GB".format(
-            totalRamGb, freeRamGb, totalStorageGb, freeStorageGb
+        val memory = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val gb = 1024.0 * 1024.0 * 1024.0
+        val details = "RAM total: %.1f GB\nRAM available now: %.1f GB\nFree storage: %.1f GB\nTotal storage: %.1f GB".format(
+            memory.totalMem / gb, memory.availMem / gb, stat.availableBytes / gb, stat.totalBytes / gb
         )
-        AlertDialog.Builder(this).setTitle("Phone capability check")
-            .setMessage(details + "\\n\\nSend me these values so I can choose a compatible offline AI model.")
-            .setPositiveButton("OK", null).show()
+        AlertDialog.Builder(this).setTitle("Device diagnostics").setMessage(details).setPositiveButton("OK", null).show()
     }
 
     private fun showSettings() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22,8,22,0) }
-        val endpoint = EditText(this).apply { hint = "API endpoint"; setSingleLine(true); setText(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions")) }
-        val model = EditText(this).apply { hint = "Model name"; setSingleLine(true); setText(prefs.getString("model", "gpt-4o-mini")) }
-        val key = EditText(this).apply { hint = "API key"; setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(prefs.getString("api_key", "")) }
-        box.addView(TextView(this).apply { text = "Online AI provider"; setTextColor(Color.WHITE) })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val endpoint = EditText(this).apply { hint = "OpenAI-compatible API endpoint"; singleLine = true; setText(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions")) }
+        val model = EditText(this).apply { hint = "Model ID"; singleLine = true; setText(prefs.getString("model", "gpt-4o-mini")) }
+        val key = EditText(this).apply { hint = "Provider API key"; singleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(readApiKey()) }
+        box.addView(TextView(this).apply { text = "ONLINE AI"; setTextColor(accent); textSize = 12f })
         box.addView(endpoint); box.addView(model); box.addView(key)
         box.addView(TextView(this).apply {
-            text = "Offline AI: no local model is bundled yet. A compatible model must be installed after checking your phone's RAM and free storage."
-            setTextColor(Color.LTGRAY); setPadding(0,16,0,4)
+            text = "API usage may cost money depending on your provider. The key is encrypted with Android Keystore on this device. No cloud backup is configured yet. Offline model is not installed."
+            setTextColor(muted); textSize = 12f; setPadding(0, dp(12), 0, 0)
         })
-        AlertDialog.Builder(this).setTitle("Lucky AI Settings").setView(box)
-            .setPositiveButton("Save") { _, _ ->
+        AlertDialog.Builder(this).setTitle("Lucky AI settings").setView(box)
+            .setPositiveButton("SAVE") { _, _ ->
                 prefs.edit().putString("endpoint", endpoint.text.toString().trim())
-                    .putString("model", model.text.toString().trim()).putString("api_key", key.text.toString().trim()).apply()
-                updateStatus()
-                Toast.makeText(this, "Settings saved on this device", Toast.LENGTH_SHORT).show()
-            }.setNegativeButton("Cancel", null).show()
+                    .putString("model", model.text.toString().trim()).apply()
+                try { writeApiKey(key.text.toString().trim()); updateStatus(); toast("Settings saved securely on this device") }
+                catch (e: Exception) { toast("Could not encrypt API key: ${e.message}") }
+            }.setNegativeButton("CANCEL", null).show()
     }
 
     private fun updateStatus() {
-        val online = if (prefs.getString("api_key", "").isNullOrBlank()) "API KEY REQUIRED" else "CONFIGURED"
-        status.text = "ONLINE ENGINE: $online  •  OFFLINE MODEL: NOT INSTALLED"
+        val online = if (readApiKey().isBlank()) "ONLINE: NOT CONNECTED" else "ONLINE: KEY SAVED"
+        status.text = "$online   •   OFFLINE: NOT INSTALLED"
     }
 
     private fun sendMessage() {
         val prompt = input.text.toString().trim()
-        if (prompt.isEmpty()) return
+        if (prompt.isEmpty() || busy) return
         input.text.clear()
-        addMessage("You", prompt)
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         history.put(JSONObject().put("role", "user").put("content", prompt))
         saveHistory()
-        val key = prefs.getString("api_key", "").orEmpty()
+        addMessage("YOU", prompt, true)
+        val key = readApiKey()
         if (key.isBlank()) {
-            addMessage("Lucky AI", "Online AI is not connected. Open Settings and add your provider API key. No fake answer was generated.")
+            addMessage("LUCKY AI", "Online AI is not connected. Open Settings and add your provider API key. Offline model is not installed.", false)
             return
         }
-        addMessage("Lucky AI", "Thinking...")
+        busy = true; sendButton.isEnabled = false
+        val thinking = TextView(this).apply { text = "LUCKY AI  •  Thinking…"; setTextColor(muted); textSize = 13f; setPadding(dp(8), dp(8), dp(8), dp(12)) }
+        messages.addView(thinking)
         val endpoint = prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions").orEmpty()
         val model = prefs.getString("model", "gpt-4o-mini").orEmpty()
-        Thread {
+        val snapshot = JSONArray()
+        val start = (history.length() - 20).coerceAtLeast(0)
+        for (i in start until history.length()) snapshot.put(history.optJSONObject(i))
+        worker.execute {
+            var connection: HttpURLConnection? = null
             try {
-                val conn = URL(endpoint).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"; conn.connectTimeout = 20000; conn.readTimeout = 60000; conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Authorization", "Bearer $key")
-                val requestMessages = JSONArray()
-                requestMessages.put(JSONObject().put("role", "system").put("content", "You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate and concise."))
-                val start = (history.length() - 20).coerceAtLeast(0)
-                for (i in start until history.length()) requestMessages.put(history.getJSONObject(i))
-                val body = JSONObject().put("model", model).put("messages", requestMessages).put("temperature", 0.7)
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                connection = URL(endpoint).openConnection() as HttpURLConnection
+                connection.requestMethod = "POST"; connection.connectTimeout = 20000; connection.readTimeout = 60000; connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("Authorization", "Bearer $key")
+                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", "You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate. Clearly state uncertainty."))
+                for (i in 0 until snapshot.length()) msgs.put(snapshot.getJSONObject(i))
+                val body = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.7)
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val response = stream.bufferedReader().use { it.readText() }
-                if (code !in 200..299) throw Exception("Provider error HTTP $code: " + response.take(300))
+                if (code !in 200..299) throw Exception("Provider returned HTTP $code: " + response.take(240))
                 val answer = JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                conn.disconnect()
                 runOnUiThread {
-                    if (messages.childCount > 0) messages.removeViewAt(messages.childCount - 1)
-                    addMessage("Lucky AI", answer)
-                    history.put(JSONObject().put("role", "assistant").put("content", answer))
-                    saveHistory()
-                    if (::tts.isInitialized) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "lucky-reply")
+                    messages.removeView(thinking); addMessage("LUCKY AI", answer, false)
+                    history.put(JSONObject().put("role", "assistant").put("content", answer)); saveHistory()
+                    tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "lucky-answer")
+                    busy = false; sendButton.isEnabled = true
                 }
             } catch (e: Exception) {
-                val error = "AI connection failed: " + (e.message ?: "unknown error") + ". Check internet, endpoint, model and API key."
+                val error = "Connection failed: ${e.message ?: "unknown error"}. Check endpoint, model, internet and API key."
                 runOnUiThread {
-                    if (messages.childCount > 0) messages.removeViewAt(messages.childCount - 1)
-                    addMessage("Lucky AI", error)
+                    messages.removeView(thinking); addMessage("LUCKY AI", error, false)
+                    busy = false; sendButton.isEnabled = true
                 }
-            }
-        }.start()
+            } finally { connection?.disconnect() }
+        }
     }
 
     private fun startVoiceInput() {
@@ -175,12 +244,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Lucky AI")
             }
             startActivityForResult(intent, voiceRequest)
-        } catch (_: Exception) {
-            Toast.makeText(this, "Speech recognition is not available on this phone", Toast.LENGTH_LONG).show()
-        }
+        } catch (_: Exception) { toast("Speech recognition is unavailable on this device") }
     }
 
-    @Deprecated("Deprecated by Android; kept for broad device compatibility")
+    @Deprecated("Android compatibility callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == voiceRequest && resultCode == RESULT_OK) {
@@ -189,40 +256,64 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun addMessage(who: String, body: String) {
-        messages.addView(TextView(this).apply {
-            text = "$who\n$body"; textSize = 14f; setTextColor(Color.WHITE); setPadding(14,12,14,12); setBackgroundColor(panel)
-        }, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = 10 })
-        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
-    }
-
     private fun restoreHistory() {
         try {
             val arr = JSONArray(prefs.getString("chat_history", "[]") ?: "[]")
             for (i in 0 until arr.length()) history.put(arr.getJSONObject(i))
         } catch (_: Exception) { prefs.edit().remove("chat_history").apply() }
     }
-
     private fun saveHistory() { prefs.edit().putString("chat_history", history.toString()).apply() }
-
     private fun clearMemory() {
-        AlertDialog.Builder(this).setMessage("Delete saved chat memory on this device?")
-            .setPositiveButton("Delete") { _, _ ->
-                while (history.length() > 0) history.remove(history.length()-1)
+        AlertDialog.Builder(this).setTitle("Clear chat history?")
+            .setMessage("This deletes the saved conversation from this device.")
+            .setPositiveButton("DELETE") { _, _ ->
+                while (history.length() > 0) history.remove(history.length() - 1)
                 prefs.edit().remove("chat_history").apply()
-                messages.removeAllViews()
-                addMessage("Lucky AI", "Chat memory cleared.")
-            }.setNegativeButton("Cancel", null).show()
+                renderHistory()
+            }.setNegativeButton("CANCEL", null).show()
     }
 
-    override fun onInit(statusCode: Int) {
-        if (statusCode == TextToSpeech.SUCCESS) tts.language = Locale("hi", "IN")
+    // API key encryption uses an AES key protected by Android Keystore.
+    private fun secretKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "LuckyAI.ApiKey.AES"
+        val existing = store.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
     }
+    private fun writeApiKey(value: String) {
+        if (value.isBlank()) { prefs.edit().remove("api_key_enc").remove("api_key").apply(); return }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString("api_key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP)).remove("api_key").apply()
+    }
+    private fun readApiKey(): String {
+        val encrypted = prefs.getString("api_key_enc", null)
+        if (encrypted.isNullOrBlank()) return prefs.getString("api_key", "").orEmpty()
+        return try {
+            val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
+            val iv = bytes.copyOfRange(0, 12)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+            String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+        } catch (_: Exception) { "" }
+    }
+    private fun migrateApiKey() {
+        val old = prefs.getString("api_key", "").orEmpty()
+        if (old.isNotBlank() && prefs.getString("api_key_enc", null).isNullOrBlank()) {
+            try { writeApiKey(old) } catch (_: Exception) { }
+        }
+    }
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
+    override fun onInit(result: Int) { if (result == TextToSpeech.SUCCESS) tts.language = Locale("hi", "IN") }
     override fun onDestroy() {
+        worker.shutdownNow()
         if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
         super.onDestroy()
     }
-
-    private fun match() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 }
