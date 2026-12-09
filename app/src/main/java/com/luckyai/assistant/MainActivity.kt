@@ -48,6 +48,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val accent = Color.rgb(65, 211, 245)
     private val muted = Color.rgb(160, 178, 201)
     private val voiceRequest = 701
+    private val exportRequest = 702
     private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,10 +79,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         header.addView(status)
         root.addView(header, match())
-        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
-        tools.addView(actionButton("SETTINGS") { showSettings() }, weight())
-        tools.addView(actionButton("DEVICE") { showDeviceInfo() }, weight())
-        tools.addView(actionButton("CLEAR") { clearMemory() }, weight())
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val toolsTop = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
+        toolsTop.addView(actionButton("SETTINGS") { showSettings() }, weight())
+        toolsTop.addView(actionButton("DEVICE") { showDeviceInfo() }, weight())
+        toolsTop.addView(actionButton("CLEAR CHAT") { clearMemory() }, weight())
+        val toolsBottom = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
+        toolsBottom.addView(actionButton("MEMORY") { editPersonalMemory() }, weight())
+        toolsBottom.addView(actionButton("EXPORT") { exportConversation() }, weight())
+        toolsBottom.addView(actionButton("SHARE") { shareLatestAnswer() }, weight())
+        tools.addView(toolsTop, match())
+        tools.addView(toolsBottom, match())
         root.addView(tools, match())
 
         scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
@@ -148,6 +156,70 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    private fun editPersonalMemory() {
+        val editor = EditText(this).apply {
+            minLines = 4
+            gravity = Gravity.TOP
+            hint = "Useful facts Lucky AI should remember (preferences, goals, notes)…"
+            setText(prefs.getString("personal_memory", "").orEmpty())
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "Stored only on this phone. This note is added to online AI context when you chat. Do not save passwords or highly sensitive information."
+                textSize = 12f
+                setTextColor(muted)
+            })
+            addView(editor)
+        }
+        AlertDialog.Builder(this).setTitle("Personal memory").setView(box)
+            .setPositiveButton("SAVE") { _, _ ->
+                prefs.edit().putString("personal_memory", editor.text.toString().trim()).apply()
+                toast("Personal memory saved on this device")
+            }
+            .setNeutralButton("DELETE") { _, _ ->
+                prefs.edit().remove("personal_memory").apply()
+                toast("Personal memory cleared")
+            }
+            .setNegativeButton("CANCEL", null).show()
+    }
+
+    private fun exportConversation() {
+        if (history.length() == 0) {
+            toast("There is no chat to export")
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "Lucky-AI-chat.json")
+        }
+        try { startActivityForResult(intent, exportRequest) }
+        catch (_: Exception) { toast("File picker is unavailable") }
+    }
+
+    private fun shareLatestAnswer() {
+        var latest = ""
+        for (i in history.length() - 1 downTo 0) {
+            val item = history.optJSONObject(i) ?: continue
+            if (item.optString("role") == "assistant") {
+                latest = item.optString("content")
+                break
+            }
+        }
+        if (latest.isBlank()) {
+            toast("No AI response is available to share yet")
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Lucky AI response")
+            putExtra(Intent.EXTRA_TEXT, latest)
+        }
+        startActivity(Intent.createChooser(send, "Share Lucky AI response"))
+    }
+
     private fun showDeviceInfo() {
         val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val memory = ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
@@ -202,17 +274,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         messages.addView(thinking)
         val endpoint = prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions").orEmpty()
         val model = prefs.getString("model", "gpt-4o-mini").orEmpty()
+        val personalMemory = prefs.getString("personal_memory", "").orEmpty()
         val snapshot = JSONArray()
         val start = (history.length() - 20).coerceAtLeast(0)
         for (i in start until history.length()) snapshot.put(history.optJSONObject(i))
         worker.execute {
             var connection: HttpURLConnection? = null
             try {
+                if (!endpoint.startsWith("https://", ignoreCase = true)) {
+                    throw Exception("For security, the API endpoint must use HTTPS")
+                }
                 connection = URL(endpoint).openConnection() as HttpURLConnection
                 connection.requestMethod = "POST"; connection.connectTimeout = 20000; connection.readTimeout = 60000; connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setRequestProperty("Authorization", "Bearer $key")
-                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", "You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate. Clearly state uncertainty."))
+                val systemPrompt = buildString {
+                    append("You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate. Clearly state uncertainty. Never claim a tool or action was completed unless it actually was.")
+                    if (personalMemory.isNotBlank()) {
+                        append("\n\nUser-approved personal memory (context only):\n")
+                        append(personalMemory.take(4000))
+                    }
+                }
+                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
                 for (i in 0 until snapshot.length()) msgs.put(snapshot.getJSONObject(i))
                 val body = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.7)
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -254,6 +337,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (requestCode == voiceRequest && resultCode == RESULT_OK) {
             val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) { input.setText(spoken); input.setSelection(input.text.length) }
+        } else if (requestCode == exportRequest && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) {
+                try {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(history.toString(2)) }
+                    toast("Chat exported successfully")
+                } catch (e: Exception) {
+                    toast("Export failed: " + (e.message ?: "unknown error"))
+                }
+            }
         }
     }
 
