@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
