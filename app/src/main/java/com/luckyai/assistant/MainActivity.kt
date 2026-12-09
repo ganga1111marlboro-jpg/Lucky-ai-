@@ -392,14 +392,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 runOnUiThread {
                     messages.removeView(thinking)
                     addMessage("LUCKY AI", "I couldn't complete that request. $detail", false)
-                    val retry = actionButton("RETRY LAST MESSAGE") {
-                        retry.isEnabled = false
+                    lateinit var retryButton: Button
+                    retryButton = actionButton("RETRY LAST MESSAGE") {
+                        retryButton.isEnabled = false
                         input.setText(prompt)
                         input.setSelection(input.text.length)
                         sendMessage()
                     }
-                    retry.setTextColor(accent)
-                    messages.addView(retry, LinearLayout.LayoutParams(-1, dp(44)).apply {
+                    retryButton.setTextColor(accent)
+                    messages.addView(retryButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
                         setMargins(0, 0, 0, dp(12))
                     })
                     busy = false; sendButton.isEnabled = true
