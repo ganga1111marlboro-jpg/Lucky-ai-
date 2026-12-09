@@ -88,6 +88,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         toolsBottom.addView(actionButton("MEMORY") { editPersonalMemory() }, weight())
         toolsBottom.addView(actionButton("EXPORT") { exportConversation() }, weight())
         toolsBottom.addView(actionButton("SHARE") { shareLatestAnswer() }, weight())
+        toolsBottom.addView(actionButton("NOTES") { editNotes() }, weight())
         tools.addView(toolsTop, match())
         tools.addView(toolsBottom, match())
         root.addView(tools, match())
@@ -218,6 +219,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             putExtra(Intent.EXTRA_TEXT, latest)
         }
         startActivity(Intent.createChooser(send, "Share Lucky AI response"))
+    }
+
+    private fun editNotes() {
+        val editor = EditText(this).apply {
+            minLines = 7
+            gravity = Gravity.TOP
+            hint = "Write your notes here…"
+            setText(prefs.getString("quick_notes", "").orEmpty())
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "Notes are stored locally on this phone. They are not sent to the AI provider."
+                textSize = 12f
+                setTextColor(muted)
+            })
+            addView(editor)
+        }
+        AlertDialog.Builder(this).setTitle("My notes").setView(container)
+            .setPositiveButton("SAVE") { _, _ ->
+                prefs.edit().putString("quick_notes", editor.text.toString()).apply()
+                toast("Notes saved on this device")
+            }
+            .setNeutralButton("DELETE ALL") { _, _ ->
+                prefs.edit().remove("quick_notes").apply()
+                toast("Local notes deleted")
+            }
+            .setNegativeButton("CANCEL", null).show()
     }
 
     private fun showDeviceInfo() {
