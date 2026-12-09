@@ -48,7 +48,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "LUCKY AI"; textSize = 27f; gravity = Gravity.CENTER; setTextColor(blue)
         }, match())
         status = TextView(this).apply {
-            text = "ONLINE ENGINE: " + if (prefs.getString("api_key", "").isNullOrBlank()) "API KEY REQUIRED" else "CONFIGURED" + "  •  OFFLINE MODEL: NOT INSTALLED"
+            text = "ONLINE ENGINE: " + (if (prefs.getString("api_key", "").isNullOrBlank()) "API KEY REQUIRED" else "CONFIGURED") + "  •  OFFLINE MODEL: NOT INSTALLED"
             textSize = 11f; gravity = Gravity.CENTER; setTextColor(Color.LTGRAY); setPadding(0,8,0,12)
         }
         root.addView(status, match())
