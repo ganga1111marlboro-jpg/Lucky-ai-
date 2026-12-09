@@ -314,10 +314,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 if (!endpoint.startsWith("https://", ignoreCase = true)) {
                     throw Exception("For security, the API endpoint must use HTTPS")
                 }
-                connection = URL(endpoint).openConnection() as HttpURLConnection
-                connection.requestMethod = "POST"; connection.connectTimeout = 20000; connection.readTimeout = 60000; connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Authorization", "Bearer $key")
                 val systemPrompt = buildString {
                     append("You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate. Clearly state uncertainty. Never claim a tool or action was completed unless it actually was.")
                     if (personalMemory.isNotBlank()) {
@@ -328,11 +324,47 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
                 for (i in 0 until snapshot.length()) msgs.put(snapshot.getJSONObject(i))
                 val body = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.7)
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = connection.responseCode
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val response = stream.bufferedReader().use { it.readText() }
-                if (code !in 200..299) throw Exception("Provider returned HTTP $code: " + response.take(240))
+                var response = ""
+                var code = 0
+                var attempt = 0
+                while (attempt < 3) {
+                    val current = URL(endpoint).openConnection() as HttpURLConnection
+                    connection = current
+                    try {
+                        current.requestMethod = "POST"
+                        current.connectTimeout = 20000
+                        current.readTimeout = 45000
+                        current.doOutput = true
+                        current.setRequestProperty("Content-Type", "application/json")
+                        current.setRequestProperty("Authorization", "Bearer $key")
+                        current.setRequestProperty("Accept", "application/json")
+                        current.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        code = current.responseCode
+                        val stream = if (code in 200..299) current.inputStream else current.errorStream
+                        response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    } finally {
+                        current.disconnect()
+                        connection = null
+                    }
+                    if (code in 200..299) break
+                    val retryable = code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529
+                    if (!retryable || attempt == 2) {
+                        val providerMessage = try {
+                            JSONObject(response).optJSONObject("error")?.optString("message").orEmpty()
+                        } catch (_: Exception) { "" }
+                        val explanation = when (code) {
+                            401 -> "API key rejected. Check the key and provider."
+                            403 -> "Provider denied access. Check API billing, permissions and model access."
+                            404 -> "Endpoint or model not found. Check the endpoint URL and model ID."
+                            429 -> "Rate limit or provider quota reached. Check provider usage and billing."
+                            529, 503, 502, 500 -> "AI provider is temporarily overloaded or unavailable. Try again later."
+                            else -> "Check endpoint, model, API key and provider status."
+                        }
+                        throw Exception("HTTP $code. $explanation " + providerMessage.take(180))
+                    }
+                    attempt++
+                    Thread.sleep((1200L * attempt).coerceAtMost(3600L))
+                }
                 val answer = JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                 runOnUiThread {
                     messages.removeView(thinking); addMessage("LUCKY AI", answer, false)
