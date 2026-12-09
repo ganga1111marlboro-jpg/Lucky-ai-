@@ -373,9 +373,35 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     busy = false; sendButton.isEnabled = true
                 }
             } catch (e: Exception) {
-                val error = "Connection failed: ${e.message ?: "unknown error"}. Check endpoint, model, internet and API key."
+                val raw = e.message ?: e.javaClass.simpleName
+                val detail = when {
+                    raw.contains("UnknownHost", true) || raw.contains("Unable to resolve", true) ->
+                        "Internet/DNS connection failed. Check your network and try again."
+                    raw.contains("SocketTimeout", true) || raw.contains("timed out", true) ->
+                        "The AI server took too long to respond. You can retry."
+                    raw.contains("SSL", true) || raw.contains("CertPath", true) ->
+                        "Secure connection failed. Check device date/time and network."
+                    raw.contains("HTTP 529", true) || raw.contains("HTTP 503", true) || raw.contains("HTTP 502", true) ->
+                        "AI provider is overloaded or temporarily unavailable. Wait briefly, then retry."
+                    raw.contains("HTTP 401", true) ->
+                        "API key was rejected. Check that the key belongs to this provider."
+                    raw.contains("HTTP 429", true) ->
+                        "Provider rate limit or quota reached. Check usage and billing."
+                    else -> raw.take(260)
+                }
                 runOnUiThread {
-                    messages.removeView(thinking); addMessage("LUCKY AI", error, false)
+                    messages.removeView(thinking)
+                    addMessage("LUCKY AI", "I couldn't complete that request. $detail", false)
+                    val retry = actionButton("RETRY LAST MESSAGE") {
+                        retry.isEnabled = false
+                        input.setText(prompt)
+                        input.setSelection(input.text.length)
+                        sendMessage()
+                    }
+                    retry.setTextColor(accent)
+                    messages.addView(retry, LinearLayout.LayoutParams(-1, dp(44)).apply {
+                        setMargins(0, 0, 0, dp(12))
+                    })
                     busy = false; sendButton.isEnabled = true
                 }
             } finally { connection?.disconnect() }
