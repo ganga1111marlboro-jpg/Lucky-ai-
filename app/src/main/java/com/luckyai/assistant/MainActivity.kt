@@ -263,27 +263,47 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun showSettings() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        val endpoint = EditText(this).apply { hint = "OpenAI-compatible API endpoint"; setSingleLine(true); setText(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions")) }
-        val model = EditText(this).apply { hint = "Model ID"; setSingleLine(true); setText(prefs.getString("model", "gpt-4o-mini")) }
-        val key = EditText(this).apply { hint = "Provider API key"; setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(readApiKey()) }
-        box.addView(TextView(this).apply { text = "ONLINE AI"; setTextColor(accent); textSize = 12f })
+        fun field(h: String, v: String, secret: Boolean = false) = EditText(this).apply {
+            hint = h; setSingleLine(true); setText(v)
+            if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val endpoint = field("Primary HTTPS API endpoint", prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions").orEmpty())
+        val model = field("Primary model ID", prefs.getString("model", "gpt-4o-mini").orEmpty())
+        val key = field("Primary provider API key", readApiKey(), true)
+        val secondaryEndpoint = field("Fallback HTTPS API endpoint (optional)", prefs.getString("secondary_endpoint", "").orEmpty())
+        val secondaryModel = field("Fallback model ID (optional)", prefs.getString("secondary_model", "").orEmpty())
+        val secondaryKey = field("Fallback provider API key (optional)", readSecondaryApiKey(), true)
+        box.addView(TextView(this).apply { text = "PRIMARY AI PROVIDER"; setTextColor(accent); textSize = 12f })
         box.addView(endpoint); box.addView(model); box.addView(key)
+        box.addView(TextView(this).apply { text = "AUTOMATIC FALLBACK PROVIDER"; setTextColor(accent); textSize = 12f; setPadding(0, dp(12), 0, 0) })
+        box.addView(secondaryEndpoint); box.addView(secondaryModel); box.addView(secondaryKey)
         box.addView(TextView(this).apply {
-            text = "API usage may cost money depending on your provider. The key is encrypted with Android Keystore on this device. No cloud backup is configured yet. Offline model is not installed."
+            text = "If the primary provider fails, Lucky AI tries this fallback. Both endpoints must support OpenAI Chat Completions and HTTPS. API usage may cost money. Keys are encrypted on this phone."
             setTextColor(muted); textSize = 12f; setPadding(0, dp(12), 0, 0)
         })
-        AlertDialog.Builder(this).setTitle("Lucky AI settings").setView(box)
+        AlertDialog.Builder(this).setTitle("Lucky AI AI engines").setView(box)
             .setPositiveButton("SAVE") { _, _ ->
-                prefs.edit().putString("endpoint", endpoint.text.toString().trim())
-                    .putString("model", model.text.toString().trim()).apply()
-                try { writeApiKey(key.text.toString().trim()); updateStatus(); toast("Settings saved securely on this device") }
-                catch (e: Exception) { toast("Could not encrypt API key: ${e.message}") }
+                val primaryUrl = endpoint.text.toString().trim()
+                val fallbackUrl = secondaryEndpoint.text.toString().trim()
+                if (!primaryUrl.startsWith("https://", true) || (fallbackUrl.isNotBlank() && !fallbackUrl.startsWith("https://", true))) {
+                    toast("Use HTTPS URLs for both providers")
+                    return@setPositiveButton
+                }
+                prefs.edit().putString("endpoint", primaryUrl).putString("model", model.text.toString().trim())
+                    .putString("secondary_endpoint", fallbackUrl).putString("secondary_model", secondaryModel.text.toString().trim()).apply()
+                try {
+                    writeApiKey(key.text.toString().trim())
+                    writeSecondaryApiKey(secondaryKey.text.toString().trim())
+                    updateStatus()
+                    toast("AI engine settings saved securely")
+                } catch (e: Exception) { toast("Could not encrypt API key: \${e.message}") }
             }.setNegativeButton("CANCEL", null).show()
     }
 
     private fun updateStatus() {
-        val online = if (readApiKey().isBlank()) "ONLINE: NOT CONNECTED" else "ONLINE: KEY SAVED"
-        status.text = "$online   •   OFFLINE: NOT INSTALLED"
+        val primary = if (readApiKey().isBlank()) "PRIMARY: OFF" else "PRIMARY: READY"
+        val fallback = if (readSecondaryApiKey().isBlank()) "FALLBACK: OFF" else "FALLBACK: READY"
+        status.text = "$primary   •   $fallback   •   OFFLINE: NOT INSTALLED"
     }
 
     private fun sendMessage() {
@@ -294,9 +314,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         history.put(JSONObject().put("role", "user").put("content", prompt))
         saveHistory()
         addMessage("YOU", prompt, true)
-        val key = readApiKey()
-        if (key.isBlank()) {
-            addMessage("LUCKY AI", "Online AI is not connected. Open Settings and add your provider API key. Offline model is not installed.", false)
+        val primaryKey = readApiKey()
+        val secondaryKey = readSecondaryApiKey()
+        if (primaryKey.isBlank() && secondaryKey.isBlank()) {
+            addMessage("LUCKY AI", "No online provider is connected. Open Settings and add a primary or fallback API key. Offline model is not installed.", false)
             return
         }
         busy = true; sendButton.isEnabled = false
@@ -304,16 +325,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         messages.addView(thinking)
         val endpoint = prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions").orEmpty()
         val model = prefs.getString("model", "gpt-4o-mini").orEmpty()
+        val secondaryEndpoint = prefs.getString("secondary_endpoint", "").orEmpty()
+        val secondaryModel = prefs.getString("secondary_model", "").orEmpty()
         val personalMemory = prefs.getString("personal_memory", "").orEmpty()
         val snapshot = JSONArray()
         val start = (history.length() - 20).coerceAtLeast(0)
         for (i in start until history.length()) snapshot.put(history.optJSONObject(i))
         worker.execute {
-            var connection: HttpURLConnection? = null
             try {
-                if (!endpoint.startsWith("https://", ignoreCase = true)) {
-                    throw Exception("For security, the API endpoint must use HTTPS")
-                }
                 val systemPrompt = buildString {
                     append("You are Lucky AI, a helpful Hindi and English personal assistant. Be accurate. Clearly state uncertainty. Never claim a tool or action was completed unless it actually was.")
                     if (personalMemory.isNotBlank()) {
@@ -321,51 +340,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         append(personalMemory.take(4000))
                     }
                 }
-                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
-                for (i in 0 until snapshot.length()) msgs.put(snapshot.getJSONObject(i))
-                val body = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.7)
-                var response = ""
-                var code = 0
-                var attempt = 0
-                while (attempt < 3) {
-                    val current = URL(endpoint).openConnection() as HttpURLConnection
-                    connection = current
+                val providers = listOf(
+                    Triple(endpoint, model, primaryKey),
+                    Triple(secondaryEndpoint, secondaryModel, secondaryKey)
+                ).filter { it.third.isNotBlank() && it.first.startsWith("https://", true) && it.second.isNotBlank() }
+                if (providers.isEmpty()) throw Exception("No valid HTTPS AI provider is configured. Check Settings.")
+                var answer = ""
+                val failures = mutableListOf<String>()
+                for ((index, provider) in providers.withIndex()) {
                     try {
-                        current.requestMethod = "POST"
-                        current.connectTimeout = 20000
-                        current.readTimeout = 45000
-                        current.doOutput = true
-                        current.setRequestProperty("Content-Type", "application/json")
-                        current.setRequestProperty("Authorization", "Bearer $key")
-                        current.setRequestProperty("Accept", "application/json")
-                        current.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                        code = current.responseCode
-                        val stream = if (code in 200..299) current.inputStream else current.errorStream
-                        response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    } finally {
-                        current.disconnect()
-                        connection = null
+                        answer = requestProvider(provider.first, provider.second, provider.third, snapshot, systemPrompt)
+                        break
+                    } catch (e: Exception) {
+                        failures.add("Provider \${index + 1}: \${e.message ?: "request failed"}")
+                        if (index == providers.lastIndex) throw Exception(failures.joinToString(" | "))
                     }
-                    if (code in 200..299) break
-                    val retryable = code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529
-                    if (!retryable || attempt == 2) {
-                        val providerMessage = try {
-                            JSONObject(response).optJSONObject("error")?.optString("message").orEmpty()
-                        } catch (_: Exception) { "" }
-                        val explanation = when (code) {
-                            401 -> "API key rejected. Check the key and provider."
-                            403 -> "Provider denied access. Check API billing, permissions and model access."
-                            404 -> "Endpoint or model not found. Check the endpoint URL and model ID."
-                            429 -> "Rate limit or provider quota reached. Check provider usage and billing."
-                            529, 503, 502, 500 -> "AI provider is temporarily overloaded or unavailable. Try again later."
-                            else -> "Check endpoint, model, API key and provider status."
-                        }
-                        throw Exception("HTTP $code. $explanation " + providerMessage.take(180))
-                    }
-                    attempt++
-                    Thread.sleep((1200L * attempt).coerceAtMost(3600L))
                 }
-                val answer = JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                 runOnUiThread {
                     messages.removeView(thinking); addMessage("LUCKY AI", answer, false)
                     history.put(JSONObject().put("role", "assistant").put("content", answer)); saveHistory()
@@ -407,6 +397,57 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             } finally { connection?.disconnect() }
         }
+    }
+
+    private fun requestProvider(endpoint: String, model: String, key: String, snapshot: JSONArray, systemPrompt: String): String {
+        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
+        for (i in 0 until snapshot.length()) msgs.put(snapshot.getJSONObject(i))
+        val body = JSONObject().put("model", model).put("messages", msgs).put("temperature", 0.7)
+        var lastError = "Unknown provider error"
+        for (attempt in 0..2) {
+            var connection: HttpURLConnection? = null
+            try {
+                val current = URL(endpoint).openConnection() as HttpURLConnection
+                connection = current
+                current.requestMethod = "POST"
+                current.connectTimeout = 20000
+                current.readTimeout = 45000
+                current.doOutput = true
+                current.setRequestProperty("Content-Type", "application/json")
+                current.setRequestProperty("Authorization", "Bearer $key")
+                current.setRequestProperty("Accept", "application/json")
+                current.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = current.responseCode
+                val response = (if (code in 200..299) current.inputStream else current.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code in 200..299) {
+                    val content = JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    if (content.isBlank()) throw Exception("Provider returned an empty answer")
+                    return content
+                }
+                val providerMessage = try { JSONObject(response).optJSONObject("error")?.optString("message").orEmpty() } catch (_: Exception) { "" }
+                val explanation = when (code) {
+                    401 -> "API key rejected"
+                    403 -> "Provider access or billing denied"
+                    404 -> "Endpoint or model not found"
+                    429 -> "Provider rate limit or quota reached"
+                    529, 503, 502, 500 -> "Provider temporarily unavailable"
+                    else -> "HTTP $code"
+                }
+                lastError = "HTTP $code: $explanation \${providerMessage.take(140)}"
+                val retryable = code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504 || code == 529
+                if (!retryable || attempt == 2) throw Exception(lastError)
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                val retryable = lastError.contains("HTTP 408") || lastError.contains("HTTP 429") ||
+                    lastError.contains("HTTP 500") || lastError.contains("HTTP 502") ||
+                    lastError.contains("HTTP 503") || lastError.contains("HTTP 504") ||
+                    lastError.contains("HTTP 529") || lastError.contains("timed out", true) ||
+                    lastError.contains("UnknownHost", true)
+                if (!retryable || attempt == 2) throw Exception(lastError)
+            } finally { connection?.disconnect() }
+            Thread.sleep(1200L * (attempt + 1))
+        }
+        throw Exception(lastError)
     }
 
     private fun startVoiceInput() {
@@ -467,24 +508,37 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
         return generator.generateKey()
     }
-    private fun writeApiKey(value: String) {
-        if (value.isBlank()) { prefs.edit().remove("api_key_enc").remove("api_key").apply(); return }
+    private fun encryptSecret(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString("api_key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP)).remove("api_key").apply()
+        return Base64.encodeToString(encrypted, Base64.NO_WRAP)
+    }
+    private fun decryptSecret(encrypted: String): String {
+        val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
+        val iv = bytes.copyOfRange(0, 12)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+    }
+    private fun writeApiKey(value: String) {
+        if (value.isBlank()) { prefs.edit().remove("api_key_enc").remove("api_key").apply(); return }
+        prefs.edit().putString("api_key_enc", encryptSecret(value)).remove("api_key").apply()
     }
     private fun readApiKey(): String {
         val encrypted = prefs.getString("api_key_enc", null)
         if (encrypted.isNullOrBlank()) return prefs.getString("api_key", "").orEmpty()
-        return try {
-            val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
-            val iv = bytes.copyOfRange(0, 12)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
-            String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
-        } catch (_: Exception) { "" }
+        return try { decryptSecret(encrypted) } catch (_: Exception) { "" }
     }
+    private fun writeSecondaryApiKey(value: String) {
+        if (value.isBlank()) prefs.edit().remove("secondary_api_key_enc").apply()
+        else prefs.edit().putString("secondary_api_key_enc", encryptSecret(value)).apply()
+    }
+    private fun readSecondaryApiKey(): String {
+        val encrypted = prefs.getString("secondary_api_key_enc", null).orEmpty()
+        return if (encrypted.isBlank()) "" else try { decryptSecret(encrypted) } catch (_: Exception) { "" }
+    }
+
     private fun migrateApiKey() {
         val old = prefs.getString("api_key", "").orEmpty()
         if (old.isNotBlank() && prefs.getString("api_key_enc", null).isNullOrBlank()) {
